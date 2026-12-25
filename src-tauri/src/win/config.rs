@@ -102,10 +102,10 @@ fn atomic_write(path: &std::path::Path, data: &str) -> std::io::Result<()> {
 /// 启动时初始化：没有则创建默认配置并读取，有则直接读取，存入内存缓存。
 pub fn init() {
     let path = config_path();
-    // 原始 JSON（用于判断旧版配置是否含 language_auto 字段，做一次性迁移）
+    // 一次读取文件，避免 exists + read_to_string 重复 I/O；原始文本同时用于 language_auto 迁移判断
     let raw = fs::read_to_string(&path).ok();
-    let mut config = if path.exists() {
-        match fs::read_to_string(&path).and_then(|s| Ok(serde_json::from_str::<Config>(&s)?)) {
+    let mut config = if let Some(text) = raw.as_deref() {
+        match serde_json::from_str::<Config>(text) {
             Ok(c) => {
                 log::info("config", &format!("读取配置 {}", path.display()));
                 c
@@ -140,12 +140,18 @@ pub fn init() {
     if config.language.is_empty() {
         config.language = super::i18n::detect_os_language();
         config.language_auto = true;
-        log::info("i18n", &format!("首次启动，按系统语言检测: {}", config.language));
+        log::info(
+            "i18n",
+            &format!("首次启动，按系统语言检测: {}", config.language),
+        );
         save(&config); // 写内存缓存 + 文件
     } else if config.language_auto || legacy_no_marker {
         let detected = super::i18n::detect_os_language();
         if detected != config.language {
-            log::info("i18n", &format!("按系统语言校准: {} -> {}", config.language, detected));
+            log::info(
+                "i18n",
+                &format!("按系统语言校准: {} -> {}", config.language, detected),
+            );
             config.language = detected;
         }
         config.language_auto = true;
@@ -153,9 +159,6 @@ pub fn init() {
     } else {
         *CONFIG.write().unwrap() = Some(config);
     }
-
-    // 顺便加载菜单列表到内存缓存
-    load_apps();
 }
 
 /// 读取配置（内存缓存）。
@@ -172,47 +175,58 @@ pub fn save(config: &Config) {
     }
 }
 
-/// 读取网格菜单列表（内存缓存；首次调用从 apps.json 读）。
-/// 排序：先按打开次数降序，再按名称升序。
-pub fn load_apps() -> Vec<AppItem> {
-    if let Some(apps) = APPS.read().unwrap().clone() {
-        return apps;
+fn ensure_apps_loaded() {
+    if APPS.read().unwrap().is_some() {
+        return;
+    }
+    let mut guard = APPS.write().unwrap();
+    if guard.is_some() {
+        return;
     }
     let path = apps_path();
-    let mut apps = if path.exists() {
-        fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Vec<AppItem>>(&s).ok())
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let mut apps = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<AppItem>>(&s).ok())
+        .unwrap_or_default();
     sort_apps(&mut apps);
-    *APPS.write().unwrap() = Some(apps.clone());
-    apps
+    *guard = Some(apps);
 }
 
-/// 排序：移到最前（pinned）排最前，移到最后（pinned_end）排最后，其余按打开次数降序 + 名称升序排中间。
+/// 后台预加载菜单缓存（不占启动主线程，也不为返回结果克隆图标字符串）。
+pub fn preload_apps() {
+    ensure_apps_loaded();
+}
+
+/// 读取网格菜单列表（内存缓存；首次调用从 apps.json 读）。
+pub fn load_apps() -> Vec<AppItem> {
+    ensure_apps_loaded();
+    APPS.read().unwrap().clone().unwrap_or_default()
+}
+
+/// 原地稳定排序：pinned 在前、pinned_end 在后（这两组保持原顺序），其余按打开次数降序 + 名称升序。
+/// 避免按组克隆包含 base64 图标的 AppItem 字符串。
 fn sort_apps(apps: &mut [AppItem]) {
-    let mut front: Vec<AppItem> = apps
-        .iter()
-        .filter(|a| a.pinned && !a.pinned_end)
-        .cloned()
-        .collect();
-    let mut middle: Vec<AppItem> = apps
-        .iter()
-        .filter(|a| !a.pinned && !a.pinned_end)
-        .cloned()
-        .collect();
-    let end: Vec<AppItem> = apps.iter().filter(|a| a.pinned_end).cloned().collect();
-    middle.sort_by(|a, b| {
-        b.launch_count
-            .cmp(&a.launch_count)
-            .then_with(|| a.name.cmp(&b.name))
+    let rank = |a: &AppItem| {
+        if a.pinned && !a.pinned_end {
+            0u8
+        } else if a.pinned_end {
+            2u8
+        } else {
+            1u8
+        }
+    };
+    apps.sort_by(|a, b| {
+        let ra = rank(a);
+        ra.cmp(&rank(b)).then_with(|| {
+            if ra == 1 {
+                b.launch_count
+                    .cmp(&a.launch_count)
+                    .then_with(|| a.name.cmp(&b.name))
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
     });
-    front.extend(middle);
-    front.extend(end);
-    apps.clone_from_slice(&front);
 }
 
 /// 增加指定 exe 路径的打开次数。

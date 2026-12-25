@@ -9,10 +9,9 @@
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW,
 };
 
-/// 置顶（不改尺寸/位置，`SWP_NOACTIVATE` 不抢焦点）。
+/// 置顶（不改尺寸/位置，`SWP_NOACTIVATE` 不抢焦点；不强制显示隐藏中的启动窗口）。
 pub fn topmost(hwnd: HWND) {
     unsafe {
         let _ = SetWindowPos(
@@ -22,7 +21,7 @@ pub fn topmost(hwnd: HWND) {
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
     }
 }

@@ -137,7 +137,7 @@ const zhCN: Messages = {
   addApp: "➕ 添加 APP",
   manageApp: "🗂️ 管理 APP",
   keymapEntry: "⌨️ 按键说明",
-  reboot: "🔄 重启",
+  reboot: "重启应用",
   sleep: "💤 睡眠",
   lock: "🔒 锁屏",
   exitLauncher: "🚪 退出 Launcher",
@@ -223,7 +223,7 @@ const zhTW: Messages = {
   addApp: "➕ 新增 APP",
   manageApp: "🗂️ 管理 APP",
   keymapEntry: "⌨️ 按鍵說明",
-  reboot: "🔄 重新啟動",
+  reboot: "重新啟動應用程式",
   sleep: "💤 睡眠",
   lock: "🔒 鎖定螢幕",
   exitLauncher: "🚪 結束 Launcher",
@@ -309,7 +309,7 @@ const en: Messages = {
   addApp: "➕ Add app",
   manageApp: "🗂️ Manage apps",
   keymapEntry: "⌨️ Key map",
-  reboot: "🔄 Reboot",
+  reboot: "Restart app",
   sleep: "💤 Sleep",
   lock: "🔒 Lock",
   exitLauncher: "🚪 Exit Launcher",
@@ -395,7 +395,7 @@ const ja: Messages = {
   addApp: "➕ アプリを追加",
   manageApp: "🗂️ アプリを管理",
   keymapEntry: "⌨️ キー操作説明",
-  reboot: "🔄 再起動",
+  reboot: "アプリを再起動",
   sleep: "💤 スリープ",
   lock: "🔒 画面ロック",
   exitLauncher: "🚪 Launcher を終了",
@@ -481,7 +481,7 @@ const ko: Messages = {
   addApp: "➕ 앱 추가",
   manageApp: "🗂️ 앱 관리",
   keymapEntry: "⌨️ 키 설명",
-  reboot: "🔄 다시 시작",
+  reboot: "앱 다시 시작",
   sleep: "💤 절전",
   lock: "🔒 잠금",
   exitLauncher: "🚪 Launcher 종료",
@@ -567,7 +567,7 @@ const es: Messages = {
   addApp: "➕ Añadir aplicación",
   manageApp: "🗂️ Gestionar aplicaciones",
   keymapEntry: "⌨️ Teclas",
-  reboot: "🔄 Reiniciar",
+  reboot: "Reiniciar aplicación",
   sleep: "💤 Suspender",
   lock: "🔒 Bloquear",
   exitLauncher: "🚪 Salir de Launcher",
@@ -653,7 +653,7 @@ const ar: Messages = {
   addApp: "➕ إضافة تطبيق",
   manageApp: "🗂️ إدارة التطبيقات",
   keymapEntry: "⌨️ شرح الأزرار",
-  reboot: "🔄 إعادة تشغيل",
+  reboot: "إعادة تشغيل التطبيق",
   sleep: "💤 سكون",
   lock: "🔒 قفل",
   exitLauncher: "🚪 الخروج من Launcher",
@@ -739,7 +739,7 @@ const fr: Messages = {
   addApp: "➕ Ajouter une application",
   manageApp: "🗂️ Gérer les applications",
   keymapEntry: "⌨️ Touches",
-  reboot: "🔄 Redémarrer",
+  reboot: "Redémarrer l’application",
   sleep: "💤 Veille",
   lock: "🔒 Verrouiller",
   exitLauncher: "🚪 Quitter le Launcher",
@@ -825,7 +825,7 @@ const de: Messages = {
   addApp: "➕ App hinzufügen",
   manageApp: "🗂️ Apps verwalten",
   keymapEntry: "⌨️ Tasten",
-  reboot: "🔄 Neustart",
+  reboot: "App neu starten",
   sleep: "💤 Ruhezustand",
   lock: "🔒 Sperren",
   exitLauncher: "🚪 Launcher beenden",
@@ -911,7 +911,7 @@ const ru: Messages = {
   addApp: "➕ Добавить приложение",
   manageApp: "🗂️ Управление приложениями",
   keymapEntry: "⌨️ Клавиши",
-  reboot: "🔄 Перезагрузка",
+  reboot: "Перезапустить приложение",
   sleep: "💤 Сон",
   lock: "🔒 Блокировка",
   exitLauncher: "🚪 Выйти из Launcher",
@@ -1015,6 +1015,9 @@ export function setLang(code: string): void {
   }
 }
 
+// 像素风界面统一使用内联像素图标，过滤翻译字符串中的彩色 emoji，保留方向箭头。
+const EMOJI_PATTERN = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}\u{2328}]/gu;
+
 /** 取当前语言的文案；支持 `{key}` 占位符替换（如 `t("toastLoaded", { count: 5 })`）。 */
 export function t(key: keyof Messages, params?: Record<string, string | number>): string {
   const dict = dictionaries[currentLang] ?? dictionaries["zh-CN"];
@@ -1025,5 +1028,5 @@ export function t(key: keyof Messages, params?: Record<string, string | number>)
       s = s.split(`{${k}}`).join(String(v));
     }
   }
-  return s;
+  return s.replace(EMOJI_PATTERN, "").replace(/ {2,}/g, " ").replace(/^ | $/g, "");
 }

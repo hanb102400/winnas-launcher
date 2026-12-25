@@ -11,6 +11,7 @@ poc/target/
 
 # ── Tauri 打包产物（体积大，不入库）────
 src-tauri/target/release/bundle/
+/WinNas-Launcher-portable.zip
 
 # ── 程序运行时生成的文件（便携/安装版运行产物）──
 conf/

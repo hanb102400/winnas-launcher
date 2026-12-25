@@ -1,6 +1,30 @@
 mod win;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
 use tauri::Manager;
+
+static WINDOW_REVEALED: AtomicBool = AtomicBool::new(false);
+const RESTART_ARG: &str = "--restart-after-exit";
+
+fn reveal_main_window(app: &tauri::AppHandle) {
+    if WINDOW_REVEALED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        if let Ok(hwnd) = window.hwnd() {
+            win::window::topmost(hwnd);
+        }
+        win::taskbar::hide();
+        let _ = window.set_focus();
+        win::log::info("boot", "首屏就绪，显示窗口并隐藏任务栏");
+    } else {
+        WINDOW_REVEALED.store(false, Ordering::SeqCst);
+    }
+}
 
 /// 启动外部程序（前端 `invoke('launch_app', { path })`）。
 #[tauri::command]
@@ -72,6 +96,25 @@ fn exit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+/// 重启 Launcher 应用本身（不是系统）：先拉起带等待标记的新进程，再让当前进程正常退出，
+/// 由 RunEvent::Exit 恢复任务栏、电源策略、前台超时并清理 running 标记，新进程拿到单实例锁后启动。
+#[tauri::command]
+fn restart_launcher(app: tauri::AppHandle) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.arg(RESTART_ARG);
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
+    cmd.spawn().map_err(|e| {
+        win::log::info("restart", &format!("拉起新进程失败: {e}"));
+        e.to_string()
+    })?;
+    win::log::info("restart", "新进程已拉起，当前进程正常退出以释放单实例锁");
+    app.exit(0);
+    Ok(())
+}
+
 /// 扫描系统已安装程序（前端 `invoke('scan_apps')`，见 4.12）。
 /// 与首页首次「加载全部菜单」同一来源（开始菜单 `.lnk`），保证两个列表一致。
 #[tauri::command]
@@ -83,6 +126,27 @@ fn scan_apps() -> Vec<win::config::AppItem> {
 #[tauri::command]
 fn get_apps() -> Vec<win::config::AppItem> {
     win::config::load_apps()
+}
+
+#[derive(Serialize)]
+struct BootData {
+    config: win::config::Config,
+    apps: Vec<win::config::AppItem>,
+}
+
+/// 首屏引导数据一次返回，避免前端串行两次 IPC。
+#[tauri::command]
+fn get_boot_data() -> BootData {
+    BootData {
+        config: win::config::get(),
+        apps: win::config::load_apps(),
+    }
+}
+
+/// 前端完成首屏数据渲染后调用，显示已预加载的窗口。
+#[tauri::command]
+fn frontend_ready(app: tauri::AppHandle) {
+    reveal_main_window(&app);
 }
 
 /// 添加应用到网格菜单（前端 `invoke('add_app', { app })`），返回新列表。
@@ -191,7 +255,10 @@ fn init_menu(mode: String) -> Vec<win::config::AppItem> {
         win::config::save_apps(&[]);
         Vec::new()
     };
-    win::log::info("boot", &format!("首次启动初始化: {mode}，菜单 {} 项", apps.len()));
+    win::log::info(
+        "boot",
+        &format!("首次启动初始化: {mode}，菜单 {} 项", apps.len()),
+    );
     apps
 }
 
@@ -227,17 +294,32 @@ fn rename_app(exe: String, name: String) -> Vec<win::config::AppItem> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // 单实例：已有实例运行时直接退出，避免重复进程
-    if !win::state::acquire_single_instance() {
+    let boot_start = Instant::now();
+    // 自重启子进程允许等待旧实例正常退出并释放互斥体；普通重复启动仍直接退出
+    let is_restart_child = std::env::args().any(|arg| arg == RESTART_ARG);
+    let acquired = if is_restart_child {
+        win::state::acquire_single_instance_with_retry(Duration::from_secs(10))
+    } else {
+        win::state::acquire_single_instance()
+    };
+    if !acquired {
         return;
     }
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
+            let setup_start = Instant::now();
             // 日志初始化（生成 conf/logs/YYYY-MM-DD.log）
             win::log::init();
+            win::log::info(
+                "boot",
+                &format!(
+                    "进入 setup（距进程启动 {} ms）",
+                    boot_start.elapsed().as_millis()
+                ),
+            );
             // 保存全局 AppHandle（keyhook 等后台线程 emit 事件用）
             win::state::set_app_handle(app.handle().clone());
             // 注册崩溃自动重启（WER；仅崩溃时重启，正常退出不重启；失败则降级到 4.13 状态快照自愈）
@@ -253,6 +335,17 @@ pub fn run() {
             win::log::info("boot", "已注册崩溃自动重启");
             // 配置初始化（exe 目录 setting.conf，读取或创建 + 内存缓存）
             win::config::init();
+            let preload_start = Instant::now();
+            std::thread::spawn(move || {
+                win::config::preload_apps();
+                win::log::info(
+                    "boot",
+                    &format!(
+                        "菜单缓存后台预加载完成（{} ms）",
+                        preload_start.elapsed().as_millis()
+                    ),
+                );
+            });
             // 自启默认值：便携版不自动开启，安装版首次启动默认开启（用户关闭后不再干预）
             win::autostart::apply_autostart_default();
             win::log::info("boot", "WinNas Launcher 启动");
@@ -288,11 +381,32 @@ pub fn run() {
                 });
             }
 
-            win::taskbar::hide();
             win::power::keep_awake();
-            // 电源按钮操作设为「睡眠」（遥控器电源键 → S3 睡眠），退出时还原
+            // 原生 PowrProf API 设置电源按钮睡眠，退出时还原（毫秒级，不启动 powercfg 子进程）
             win::power::set_power_button_sleep();
-            win::log::info("boot", "启动完成");
+
+            // 窗口在 tauri.conf 中先隐藏：等前端首屏数据渲染后由 frontend_ready 显示。
+            // 兜底：异常情况下最多 3 秒也强制显示，避免用户面对无窗口桌面。
+            let fallback_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(3));
+                let ui_handle = fallback_handle.clone();
+                let _ = fallback_handle.run_on_main_thread(move || {
+                    if !WINDOW_REVEALED.load(Ordering::SeqCst) {
+                        win::log::info("boot", "前端就绪超时，兜底显示主窗口");
+                        reveal_main_window(&ui_handle);
+                    }
+                });
+            });
+
+            win::log::info(
+                "boot",
+                &format!(
+                    "setup 完成（setup 耗时 {} ms，距进程启动 {} ms），等待首屏渲染",
+                    setup_start.elapsed().as_millis(),
+                    boot_start.elapsed().as_millis()
+                ),
+            );
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -300,10 +414,13 @@ pub fn run() {
             restore_desktop,
             set_autostart,
             exit_app,
+            restart_launcher,
             get_config,
             set_language,
             scan_apps,
             get_apps,
+            get_boot_data,
+            frontend_ready,
             add_app,
             init_menu,
             get_volume,

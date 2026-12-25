@@ -17,9 +17,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowThreadProcessId, PeekMessageW, SetForegroundWindow, ShowWindow,
-    SystemParametersInfoW, MSG, EVENT_SYSTEM_FOREGROUND, PM_NOREMOVE,
-    SPI_GETFOREGROUNDLOCKTIMEOUT, SPI_SETFOREGROUNDLOCKTIMEOUT, SPIF_SENDCHANGE, SW_RESTORE,
-    WINEVENT_OUTOFCONTEXT,
+    SystemParametersInfoW, EVENT_SYSTEM_FOREGROUND, MSG, PM_NOREMOVE, SPI_GETFOREGROUNDLOCKTIMEOUT,
+    SPI_SETFOREGROUNDLOCKTIMEOUT, SW_RESTORE, WINEVENT_OUTOFCONTEXT,
 };
 
 use super::{state, window};
@@ -84,7 +83,8 @@ pub fn init(hwnd: HWND) {
             ORIG_FG_LOCK_TIMEOUT.store(orig, Ordering::SeqCst);
         }
         // SPI_SETFOREGROUNDLOCKTIMEOUT：新值在 uiParam，pvParam 必须为 NULL（PoC3 已修正）
-        let _ = SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, None, SPIF_SENDCHANGE);
+        // 仅修改当前会话参数，不做 SPIF_SENDCHANGE 全局广播（广播会被未响应窗口阻塞数秒）
+        let _ = SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, None, Default::default());
         // 钩子泄漏到进程结束（系统自动清理），不显式卸载
         let _hook = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
@@ -131,7 +131,8 @@ fn bring_to_front(hwnd: HWND) {
         let _ = ShowWindow(hwnd, SW_RESTORE);
         window::topmost(hwnd);
         // 前置：前台锁定超时清零（启动时已设，但其他程序可能改回，夺焦前重申）
-        let _ = SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, None, SPIF_SENDCHANGE);
+        // 仅修改当前会话参数，不做 SPIF_SENDCHANGE 全局广播（广播会被未响应窗口阻塞数秒）
+        let _ = SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, None, Default::default());
 
         // 确保本线程有消息队列（无队列时 AttachThreadInput 失败）
         let mut msg = MSG::default();
@@ -149,7 +150,12 @@ fn bring_to_front(hwnd: HWND) {
             }
             // 兜底：模拟 Alt 键按下/抬起，令系统认为本进程接收过用户输入后重试
             keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_EXTENDEDKEY, 0);
-            keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
+            keybd_event(
+                VK_MENU.0 as u8,
+                0,
+                KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP,
+                0,
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -206,6 +212,6 @@ pub fn start_watchdog() {
 pub fn restore_foreground_lock_timeout() {
     let orig = ORIG_FG_LOCK_TIMEOUT.load(Ordering::SeqCst);
     unsafe {
-        let _ = SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, orig, None, SPIF_SENDCHANGE);
+        let _ = SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, orig, None, Default::default());
     }
 }

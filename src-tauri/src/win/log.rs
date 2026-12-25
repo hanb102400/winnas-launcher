@@ -41,12 +41,12 @@ pub fn info(tag: &str, msg: &str) {
 }
 
 fn write(tag: &str, msg: &str) {
-    let ts = Local::now().format("%H:%M:%S").to_string();
+    let ts = Local::now().format("%H:%M:%S%.3f").to_string();
     let line = format!("[{ts}] [{tag}] {msg}");
     if let Some(f) = LOG_FILE.lock().unwrap().as_mut() {
+        // std::fs::File 直接走 WriteFile；每次 flush 会触发 FlushFileBuffers 磁盘刷盘，启动阶段不应逐行同步刷盘
         let _ = f.write_all(line.as_bytes());
         let _ = f.write_all(b"\n");
-        let _ = f.flush();
     }
     // 同时输出到 stderr，便于 dev 模式实时观察
     eprintln!("[{tag}] {msg}");

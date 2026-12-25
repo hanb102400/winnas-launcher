@@ -21,10 +21,50 @@ interface Config {
   language: string;
 }
 
+interface BootData {
+  config: Config;
+  apps: AppItem[];
+}
+
 // 网格规模（设计文档 5.2：6 列 × 4 行 = 24 项/页）
 const COLS = 6;
 const ROWS = 4;
 const PAGE_SIZE = COLS * ROWS;
+
+function PixelGear() {
+  return (
+    <svg className="pixel-glyph gear-glyph" viewBox="0 0 16 16" shapeRendering="crispEdges" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M6 1h4v2h2V2h1v2h1v2h1v4h-1v2h-1v2h-2v-1h-2v2H6v-2H4v1H2v-2H1v-2H0V6h1V4h1V2h2v1h2z"
+      />
+      <rect className="glyph-cutout" x="6" y="6" width="4" height="4" />
+    </svg>
+  );
+}
+
+function PixelBox() {
+  return (
+    <svg className="pixel-glyph box-glyph" viewBox="0 0 32 32" shapeRendering="crispEdges" aria-hidden="true">
+      <rect x="7" y="28" width="20" height="2" fill="#030912" />
+      <path d="M16 2l13 7v14l-13 7-13-7V9z" fill="#06111f" />
+      <path d="M16 4l11 6-11 6-11-6z" fill="#6ed8e6" />
+      <path d="M5 12l10 5v14l-10-5z" fill="#2d7eaa" />
+      <path d="M17 17l10-5v14l-10 5z" fill="#1c5682" />
+      <path d="M12 7l3-1 4 2-4 2zM13 15l3 1v12l-3-2z" fill="#ffc857" />
+    </svg>
+  );
+}
+
+function PixelSpeaker() {
+  return (
+    <svg className="pixel-glyph speaker-glyph" viewBox="0 0 16 16" shapeRendering="crispEdges" aria-hidden="true">
+      <path d="M1 5h3l5-4v14l-5-4H1z" fill="#3ef2d0" />
+      <rect x="11" y="5" width="1" height="6" fill="#ffc857" />
+      <rect x="13" y="3" width="1" height="10" fill="#3ef2d0" />
+    </svg>
+  );
+}
 
 function App() {
   const [apps, setApps] = useState<AppItem[]>([]);
@@ -59,6 +99,7 @@ function App() {
   const settingsDrawerRef = useRef<HTMLElement>(null); // 设置抽屉滚动列表
   const [settingsFocus, setSettingsFocus] = useState(0); // 设置抽屉内焦点索引
   const [clock, setClock] = useState(() => new Date());
+  const [bootLoaded, setBootLoaded] = useState(false); // 首屏配置与菜单已提交到 React 状态
   const [firstRun, setFirstRun] = useState(false); // 首次启动引导
   const [firstRunFocus, setFirstRunFocus] = useState(0); // 0=不加载 1=加载全部
   const [showAddApp, setShowAddApp] = useState(false);
@@ -101,22 +142,50 @@ function App() {
     };
   }, []);
 
-  // 挂载：读配置 + 菜单列表，判断是否首次启动
+  // 挂载：一次读取配置 + 菜单列表
   useEffect(() => {
-    (async () => {
-      const config = await invoke<Config>("get_config");
-      // 应用界面语言（config.language 首次启动已由 Rust 按系统语言检测写回）
-      const lang = config.language || "zh-CN";
-      setLang(lang);
-      document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
-      setAutostart(config.autostart);
-      if (!config.initialized) {
-        setFirstRun(true);
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { config, apps: list } = await invoke<BootData>("get_boot_data");
+        if (cancelled) return;
+        // 应用界面语言（config.language 首次启动已由 Rust 按系统语言检测写回）
+        const lang = config.language || "zh-CN";
+        setLang(lang);
+        document.documentElement.lang = lang;
+        document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+        setAutostart(config.autostart);
+        if (!config.initialized) {
+          setFirstRun(true);
+        }
+        setApps(list);
+      } catch {
+        // 即使读取配置失败也继续显示窗口，后端另有 3 秒兜底
       }
-      const list = await invoke<AppItem[]>("get_apps");
-      setApps(list);
-    })().catch(() => {});
+      if (!cancelled) setBootLoaded(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  // bootLoaded 置位后的 effect 在首屏 DOM 提交后执行；字体就绪（或 350ms 超时）后再显示窗口
+  useEffect(() => {
+    if (!bootLoaded) return;
+    let active = true;
+    const fontReady = document.fonts ? document.fonts.ready : Promise.resolve();
+    void Promise.race([
+      fontReady,
+      new Promise((resolve) => setTimeout(resolve, 350)),
+    ])
+      .then(() => {
+        if (active) return invoke("frontend_ready");
+      })
+      .catch(() => invoke("frontend_ready"));
+    return () => {
+      active = false;
+    };
+  }, [bootLoaded]);
 
   // 键盘/遥控器滚动：焦点超出列表可视区时自动滚入（遥控器没有滚轮）
   // 依赖列表容器 position:relative，使 item.offsetTop 相对容器顶部，与 scrollTop 一致。
@@ -423,7 +492,7 @@ function App() {
           setShowKeymap(true);
           break;
         case 7:
-          setSystemAction("reboot");
+          setSystemAction("restart_app");
           break;
         case 8:
           setSystemAction("sleep");
@@ -444,9 +513,17 @@ function App() {
     [restoreDesktop, clearMenuCache, toggleAutostart, openAddApp, enterManageMode],
   );
 
-  // 确认系统操作
+  // 确认系统操作 / 重启 Launcher 应用
   const confirmSystemAction = useCallback(async () => {
     if (!systemAction) return;
+    if (systemAction === "restart_app") {
+      setSystemAction(null);
+      setSettingsOpen(false);
+      invoke("restart_launcher").catch((e) => {
+        setToast(t("toastOpFailed", { err: String(e) }));
+      });
+      return;
+    }
     const cmd = {
       shutdown: "system_shutdown",
       reboot: "system_reboot",
@@ -461,6 +538,7 @@ function App() {
   const actionLabel = (a: string) =>
     (
       {
+        restart_app: t("reboot"),
         shutdown: t("actionShutdown"),
         reboot: t("actionReboot"),
         sleep: t("actionSleep"),
@@ -904,10 +982,20 @@ function App() {
       {/* 顶部信息栏 */}
       <header className="topbar">
         <div className="brand">
-          <span className="logo">🖥️</span>
-          <span className="title">WinNas Launcher</span>
+          <span className="logo">
+            <img src="/icon.svg" alt="" />
+          </span>
+          <span className="brand-copy">
+            <span className="title">WinNas Launcher</span>
+            <span className="brand-subtitle">NAS // PERSONAL CLOUD</span>
+          </span>
         </div>
         <div className="top-right">
+          <span className="status-lights" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
           <span className="clock">
             {hh}:{mm}
           </span>
@@ -915,8 +1003,9 @@ function App() {
             className={`gear ${settingsOpen ? "active" : ""} ${gearFocused ? "focused" : ""}`}
             onClick={() => setSettingsOpen((o) => !o)}
             onMouseEnter={() => setGearFocused(true)}
+            aria-label={t("settings")}
           >
-            ⚙
+            <PixelGear />
           </button>
         </div>
       </header>
@@ -924,7 +1013,10 @@ function App() {
       {/* 中央网格菜单 */}
       <div className="stage">
         {apps.length === 0 ? (
-          <div className="empty-hint">{t("emptyHint")}</div>
+          <div className="empty-state">
+            <img className="empty-icon" src="/icon.svg" alt="" />
+            <div className="empty-hint">{t("emptyHint")}</div>
+          </div>
         ) : (
           <div className="grid">
             {pageApps.map((app, i) => {
@@ -939,11 +1031,15 @@ function App() {
                   }}
                   onMouseEnter={() => setFocusIndex(pageIndex * PAGE_SIZE + i)}
                 >
-                  {app.icon.startsWith("data:") ? (
-                    <img className="tile-icon-img" src={app.icon} alt="" />
-                  ) : (
-                    <span className="tile-icon">{app.icon || "📦"}</span>
-                  )}
+                  <span className="tile-icon-frame">
+                    {app.icon.startsWith("data:") ? (
+                      <img className="tile-icon-img" src={app.icon} alt="" />
+                    ) : app.icon ? (
+                      <span className="tile-icon">{app.icon}</span>
+                    ) : (
+                      <PixelBox />
+                    )}
+                  </span>
                   <span className="tile-name">{app.name}</span>
                 </button>
               );
@@ -955,9 +1051,11 @@ function App() {
       {/* 分页指示器 */}
       {apps.length > PAGE_SIZE && (
         <div className="pagination">
+          <span className="page-count">{String(pageIndex + 1).padStart(2, "0")}</span>
           {Array.from({ length: pageCount }).map((_, i) => (
             <span key={i} className={`dot ${i === pageIndex ? "active" : ""}`} />
           ))}
+          <span className="page-count">{String(pageCount).padStart(2, "0")}</span>
         </div>
       )}
 
@@ -972,7 +1070,7 @@ function App() {
       {/* 音量 OSD */}
       {osdVisible && (
         <div className="osd">
-          <span className="osd-icon">🔊</span>
+          <span className="osd-icon"><PixelSpeaker /></span>
           <div className="osd-bar">
             <div className="osd-fill" style={{ width: `${volume * 100}%` }} />
           </div>
@@ -1039,7 +1137,7 @@ function App() {
           </button>
           <button
             className={`drawer-item ${settingsFocus === 7 ? "focused" : ""}`}
-            onClick={() => setSystemAction("reboot")}
+            onClick={() => setSystemAction("restart_app")}
             onMouseEnter={() => setSettingsFocus(7)}
           >
             {t("reboot")}
@@ -1295,8 +1393,10 @@ function App() {
                 >
                   {app.icon.startsWith("data:") ? (
                     <img className="scan-icon-img" src={app.icon} alt="" />
+                  ) : app.icon ? (
+                    <span className="scan-icon">{app.icon}</span>
                   ) : (
-                    <span className="scan-icon">{app.icon || "📦"}</span>
+                    <span className="scan-icon"><PixelBox /></span>
                   )}
                   <span className="scan-name">{app.name}</span>
                 </button>

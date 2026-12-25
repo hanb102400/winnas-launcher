@@ -17,6 +17,7 @@
         "height": 1080,
         "decorations": false,
         "fullscreen": true,
+        "visible": false,
         "resizable": false,
         "maximized": false,
         "center": false
@@ -37,6 +38,10 @@
       "icons/icon.ico"
     ],
     "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico"
+      },
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
       }

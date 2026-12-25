@@ -86,3 +86,17 @@ pub fn acquire_single_instance() -> bool {
         true
     }
 }
+
+/// 自重启子进程专用：等待旧进程正常退出并释放单实例锁后再接管，超时返回 false。
+pub fn acquire_single_instance_with_retry(max_wait: std::time::Duration) -> bool {
+    let start = std::time::Instant::now();
+    loop {
+        if acquire_single_instance() {
+            return true;
+        }
+        if start.elapsed() >= max_wait {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(80));
+    }
+}
